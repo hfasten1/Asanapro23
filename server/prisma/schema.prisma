@@ -1,0 +1,306 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// SQLite has no native enum support in Prisma; these are validated as
+// string unions at the application layer (see src/types.ts / zod schemas).
+// Role: ADMIN | MEMBER | GUEST
+// TaskPriority: LOW | MEDIUM | HIGH | URGENT
+// CustomFieldType: TEXT | NUMBER | SINGLE_SELECT | MULTI_SELECT | DATE
+// ActivityType: TASK_CREATED | TASK_COMPLETED | TASK_REOPENED | TASK_ASSIGNED | TASK_UNASSIGNED
+//   | TASK_DUE_DATE_CHANGED | TASK_PRIORITY_CHANGED | TASK_MOVED_SECTION | TASK_MOVED_PROJECT
+//   | COMMENT_ADDED | TAG_ADDED | TAG_REMOVED | SUBTASK_ADDED | DEPENDENCY_ADDED
+//   | ATTACHMENT_ADDED | CUSTOM_FIELD_CHANGED | PROJECT_CREATED | MEMBER_ADDED
+// NotificationType: ASSIGNED | MENTIONED | COMMENTED | COMPLETED | DUE_SOON | ADDED_TO_PROJECT
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  name          String
+  avatarColor   String   @default("#7B68EE")
+  jobTitle      String?
+  createdAt     DateTime @default(now())
+
+  workspaceMemberships WorkspaceMember[]
+  teamMemberships      TeamMember[]
+  projectMemberships   ProjectMember[]
+  assignedTasks        Task[]            @relation("TaskAssignee")
+  createdTasks         Task[]            @relation("TaskCreator")
+  followedTasks        TaskFollower[]
+  comments             Comment[]
+  activities           Activity[]
+  notifications        Notification[]   @relation("NotificationRecipient")
+  actorNotifications    Notification[]  @relation("NotificationActor")
+  likes                Like[]
+}
+
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+
+  members  WorkspaceMember[]
+  teams    Team[]
+  projects Project[]
+  tags     Tag[]
+  customFields CustomField[]
+}
+
+model WorkspaceMember {
+  id          String   @id @default(cuid())
+  role        String   @default("MEMBER")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId      String
+  createdAt   DateTime @default(now())
+
+  @@unique([workspaceId, userId])
+}
+
+model Team {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  color       String   @default("#4573D2")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId String
+  createdAt   DateTime @default(now())
+
+  members  TeamMember[]
+  projects Project[]
+}
+
+model TeamMember {
+  id     String @id @default(cuid())
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  teamId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String
+  role   String @default("MEMBER")
+
+  @@unique([teamId, userId])
+}
+
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  color       String   @default("#4573D2")
+  icon        String   @default("list")
+  isArchived  Boolean  @default(false)
+  isPublic    Boolean  @default(true)
+  defaultView String   @default("list") // list | board | calendar
+  dueDate     DateTime?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId String
+  team        Team?     @relation(fields: [teamId], references: [id])
+  teamId      String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  sections     Section[]
+  tasks        Task[]
+  members      ProjectMember[]
+  customFields ProjectCustomField[]
+  activities   Activity[]
+}
+
+model ProjectMember {
+  id        String   @id @default(cuid())
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  role      String   @default("MEMBER")
+
+  @@unique([projectId, userId])
+}
+
+model Section {
+  id        String   @id @default(cuid())
+  name      String
+  order     Int      @default(0)
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String
+  createdAt DateTime @default(now())
+
+  tasks Task[]
+}
+
+model Task {
+  id           String       @id @default(cuid())
+  name         String
+  notes        String       @default("")
+  completed    Boolean      @default(false)
+  completedAt  DateTime?
+  startDate    DateTime?
+  dueDate      DateTime?
+  priority     String?
+  order        Int          @default(0)
+
+  project      Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId    String?
+  section      Section?     @relation(fields: [sectionId], references: [id])
+  sectionId    String?
+
+  parentTask   Task?        @relation("Subtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  parentTaskId String?
+  subtasks     Task[]       @relation("Subtasks")
+
+  assignee     User?        @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  assigneeId   String?
+  creator      User         @relation("TaskCreator", fields: [creatorId], references: [id])
+  creatorId    String
+
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  tags         TaskTag[]
+  followers    TaskFollower[]
+  comments     Comment[]
+  attachments  Attachment[]
+  customFieldValues CustomFieldValue[]
+  activities   Activity[]
+  likes        Like[]
+
+  dependsOn    TaskDependency[] @relation("DependentTask")
+  dependedBy   TaskDependency[] @relation("DependencyTask")
+}
+
+model TaskDependency {
+  id              String @id @default(cuid())
+  task            Task   @relation("DependentTask", fields: [taskId], references: [id], onDelete: Cascade)
+  taskId          String
+  dependsOnTask   Task   @relation("DependencyTask", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
+  dependsOnTaskId String
+
+  @@unique([taskId, dependsOnTaskId])
+}
+
+model TaskFollower {
+  id     String @id @default(cuid())
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String
+
+  @@unique([taskId, userId])
+}
+
+model Like {
+  id     String @id @default(cuid())
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String
+
+  @@unique([taskId, userId])
+}
+
+model Tag {
+  id          String    @id @default(cuid())
+  name        String
+  color       String    @default("#4573D2")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId String
+
+  tasks TaskTag[]
+
+  @@unique([workspaceId, name])
+}
+
+model TaskTag {
+  id     String @id @default(cuid())
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId String
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  tagId  String
+
+  @@unique([taskId, tagId])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  body      String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String
+  author    User     @relation(fields: [authorId], references: [id])
+  authorId  String
+  createdAt DateTime @default(now())
+}
+
+model Attachment {
+  id        String   @id @default(cuid())
+  fileName  String
+  url       String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String
+  createdAt DateTime @default(now())
+}
+
+model CustomField {
+  id          String          @id @default(cuid())
+  name        String
+  type        String
+  options     String          @default("[]") // JSON array of strings for select types
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId String
+
+  projects ProjectCustomField[]
+  values   CustomFieldValue[]
+}
+
+model ProjectCustomField {
+  id            String      @id @default(cuid())
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId     String
+  customField   CustomField @relation(fields: [customFieldId], references: [id], onDelete: Cascade)
+  customFieldId String
+  order         Int         @default(0)
+
+  @@unique([projectId, customFieldId])
+}
+
+model CustomFieldValue {
+  id            String      @id @default(cuid())
+  task          Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId        String
+  customField   CustomField @relation(fields: [customFieldId], references: [id], onDelete: Cascade)
+  customFieldId String
+  value         String      @default("")
+
+  @@unique([taskId, customFieldId])
+}
+
+model Activity {
+  id        String       @id @default(cuid())
+  type      String
+  meta      String       @default("{}")
+  task      Task?        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String?
+  project   Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String?
+  actor     User         @relation(fields: [actorId], references: [id])
+  actorId   String
+  createdAt DateTime     @default(now())
+}
+
+model Notification {
+  id          String           @id @default(cuid())
+  type        String
+  message     String
+  read        Boolean          @default(false)
+  link        String?
+  recipient   User             @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  recipientId String
+  actor       User?            @relation("NotificationActor", fields: [actorId], references: [id])
+  actorId     String?
+  createdAt   DateTime         @default(now())
+}
